@@ -1,18 +1,43 @@
 import { Classic } from "@caido/primevue";
+import type { Caido } from "@caido/sdk-frontend";
 import PrimeVue from "primevue/config";
 import { createApp } from "vue";
 
-import App from "./views/App.vue";
 import { SDKPlugin } from "./plugins/sdk";
-import type { Caido } from "@caido/sdk-frontend";
 import {
   DEFAULT_RULES,
-  matchesShortcut,
   type HighlightRule,
+  matchesShortcut,
   type PluginStorage,
 } from "./types";
+import App from "./views/App.vue";
 
 const PAGE_PATH = "/quick-highlight";
+
+type SelectableService = {
+  getSelectedRequest?: () => { id?: string } | undefined;
+};
+
+type RequestColorResponse = {
+  request?: {
+    metadata?: {
+      color?: string;
+    };
+  };
+};
+
+type GraphQLClient = {
+  request?: (vars: { id: string }) => Promise<RequestColorResponse | undefined>;
+  updateRequestMetadata?: (vars: {
+    id: string;
+    input: { color: unknown };
+  }) => Promise<unknown>;
+};
+
+type GraphQLResponse<T> = {
+  data?: T;
+  errors?: Array<{ message: string }>;
+};
 
 export let isRecordingShortcut = false;
 export const setRecordingShortcut = (val: boolean) => {
@@ -20,53 +45,73 @@ export const setRecordingShortcut = (val: boolean) => {
 };
 
 export const getRules = (sdk: Caido): HighlightRule[] => {
-  const data = sdk.storage.get() as PluginStorage | null;
-  if (data?.rules && Array.isArray(data.rules)) {
+  const data = sdk.storage.get() as PluginStorage | undefined;
+  if (data !== undefined && Array.isArray(data.rules)) {
     return data.rules;
   }
   return DEFAULT_RULES;
 };
 
-const getSelectedRequestId = (sdk: Caido): string | null => {
-  const historyReq = (sdk.httpHistory as any)?.getSelectedRequest?.();
-  if (historyReq?.id) return String(historyReq.id);
+const getSelectedRequestId = (sdk: Caido): string | undefined => {
+  const historyService = sdk.httpHistory as unknown as
+    SelectableService | undefined;
+  const historyId = historyService?.getSelectedRequest?.()?.id;
+  if (historyId !== undefined && historyId !== "") {
+    return String(historyId);
+  }
 
-  const searchReq = (sdk.search as any)?.getSelectedRequest?.();
-  if (searchReq?.id) return String(searchReq.id);
+  const searchService = sdk.search as unknown as SelectableService | undefined;
+  const searchId = searchService?.getSelectedRequest?.()?.id;
+  if (searchId !== undefined && searchId !== "") {
+    return String(searchId);
+  }
 
-  return null;
+  return undefined;
 };
 
-const graphqlRequest = async (query: string, variables: Record<string, unknown>) => {
+const graphqlRequest = async <T>(
+  query: string,
+  variables: Record<string, unknown>,
+): Promise<T | undefined> => {
   const authRaw = localStorage.getItem("CAIDO_AUTHENTICATION");
-  const token = authRaw ? JSON.parse(authRaw).accessToken : null;
+  let token: string | undefined;
+  if (authRaw !== null && authRaw !== "") {
+    const parsed = JSON.parse(authRaw) as { accessToken?: string };
+    token = parsed.accessToken;
+  }
 
+  const headers: Record<string, string> = {
+    "Content-Type": "application/json",
+  };
+  if (token !== undefined && token !== "") {
+    headers["Authorization"] = `Bearer ${token}`;
+  }
+
+  // eslint-disable-next-line compat/compat
   const res = await fetch("/graphql", {
     method: "POST",
-    headers: {
-      "Content-Type": "application/json",
-      ...(token ? { Authorization: `Bearer ${token}` } : {}),
-    },
+    headers,
     body: JSON.stringify({ query, variables }),
   });
 
-  const json = await res.json();
-  if (json.errors?.length) {
-    throw new Error(json.errors[0].message);
+  const json = (await res.json()) as GraphQLResponse<T>;
+  if (json.errors !== undefined && json.errors.length > 0) {
+    throw new Error(json.errors[0]?.message ?? "GraphQL error");
   }
   return json.data;
 };
 
 const getCurrentHighlightColor = async (
   sdk: Caido,
-  requestId: string
-): Promise<string | null> => {
-  if (typeof (sdk.graphql as any)?.request === "function") {
-    const res = await (sdk.graphql as any).request({ id: requestId });
-    return res?.request?.metadata?.color ?? null;
+  requestId: string,
+): Promise<string | undefined> => {
+  const gql = sdk.graphql as unknown as GraphQLClient | undefined;
+  if (typeof gql?.request === "function") {
+    const res = await gql.request({ id: requestId });
+    return res?.request?.metadata?.color ?? undefined;
   }
 
-  const data = await graphqlRequest(
+  const data = await graphqlRequest<RequestColorResponse>(
     `
       query GetRequestColor($id: ID!) {
         request(id: $id) {
@@ -74,24 +119,26 @@ const getCurrentHighlightColor = async (
         }
       }
     `,
-    { id: requestId }
+    { id: requestId },
   );
-  return data?.request?.metadata?.color ?? null;
+  return data?.request?.metadata?.color ?? undefined;
 };
 
 const applyHighlight = async (
   sdk: Caido,
   requestId: string,
-  color: string | null
-) => {
-  if (typeof (sdk.graphql as any)?.updateRequestMetadata === "function") {
-    return (sdk.graphql as any).updateRequestMetadata({
+  color: string | undefined,
+): Promise<void> => {
+  const gql = sdk.graphql as unknown as GraphQLClient | undefined;
+  if (typeof gql?.updateRequestMetadata === "function") {
+    await gql.updateRequestMetadata({
       id: requestId,
-      input: { color },
+      input: { color: color ?? null },
     });
+    return;
   }
 
-  return graphqlRequest(
+  await graphqlRequest(
     `
       mutation UpdateRequestMetadata($id: ID!, $input: UpdateRequestMetadataInput!) {
         updateRequestMetadata(id: $id, input: $input) {
@@ -99,7 +146,8 @@ const applyHighlight = async (
         }
       }
     `,
-    { id: requestId, input: { color } }
+    // GraphQL expects JSON null to clear the highlight
+    { id: requestId, input: { color: color ?? null } },
   );
 };
 
@@ -107,9 +155,9 @@ export const init = (sdk: Caido) => {
   window.addEventListener("keydown", async (e: KeyboardEvent) => {
     if (isRecordingShortcut) return;
 
-    const target = e.target as HTMLElement | null;
+    const target = e.target instanceof HTMLElement ? e.target : undefined;
     if (
-      target &&
+      target !== undefined &&
       (target.tagName === "INPUT" ||
         target.tagName === "TEXTAREA" ||
         target.isContentEditable)
@@ -119,10 +167,10 @@ export const init = (sdk: Caido) => {
 
     const rules = getRules(sdk);
     const matched = rules.find((rule) => matchesShortcut(e, rule.shortcut));
-    if (!matched) return;
+    if (matched === undefined) return;
 
     const requestId = getSelectedRequestId(sdk);
-    if (!requestId) return;
+    if (requestId === undefined) return;
 
     e.preventDefault();
     e.stopPropagation();
@@ -130,25 +178,25 @@ export const init = (sdk: Caido) => {
     try {
       let nextColor = matched.color;
 
-      // Toggle off if the request already has this rule's color
-      if (matched.color !== null) {
+      if (matched.color !== undefined) {
         const currentColor = await getCurrentHighlightColor(sdk, requestId);
         if (
-          currentColor &&
+          currentColor !== undefined &&
           currentColor.toLowerCase() === matched.color.toLowerCase()
         ) {
-          nextColor = null;
+          nextColor = undefined;
         }
       }
 
       await applyHighlight(sdk, requestId, nextColor);
       sdk.window.showToast(
-        nextColor ? `Highlighted: ${matched.name}` : "Cleared highlight",
-        { variant: "success" }
+        nextColor !== undefined
+          ? `Highlighted: ${matched.name}`
+          : "Cleared highlight",
+        { variant: "success" },
       );
-    } catch (err) {
-      console.error("[Quick Highlight] GraphQL error:", err);
-      sdk.window.showToast("Highlight failed — check DevTools console", {
+    } catch {
+      sdk.window.showToast("Failed to update highlight color", {
         variant: "error",
       });
     }

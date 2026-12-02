@@ -2,7 +2,7 @@
 
 A lightweight, frontend-only [Caido](https://caido.io/) plugin that lets you highlight and toggle HTTP requests using customizable keyboard shortcuts.
 
-![Quick Highlight Plugin Page](./assets/screenshot.png)
+![Quick Highlight Plugin Page](./assets/screenshot.webp)
 
 ## Features
 
