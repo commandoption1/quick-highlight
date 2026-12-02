@@ -8,7 +8,6 @@ import path from "path";
 import prefixwrap from "postcss-prefixwrap";
 import fs from "fs";
 
-
 const pkg = JSON.parse(
   fs.readFileSync(path.resolve(__dirname, "package.json"), "utf-8")
 ) as { version: string };

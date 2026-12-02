@@ -48,20 +48,31 @@ jobs:
       - name: Build plugin package
         run: pnpm build
 
+      - name: Sign plugin package
+        env:
+          PRIVATE_KEY: ${{ secrets.PRIVATE_KEY }}
+        run: |
+          echo "$PRIVATE_KEY" > private.pem
+          openssl pkeyutl -sign -inkey private.pem -rawin \
+            -in dist/plugin_package.zip \
+            -out dist/plugin_package.zip.sig
+          rm -f private.pem
+
       - name: Commit version bump & tag
         run: |
           git config user.name "github-actions[bot]"
           git config user.email "github-actions[bot]@users.noreply.github.com"
           git add package.json
-          git commit -m "chore(release): v${{ steps.version.outputs.version }}"
-          git tag "v${{ steps.version.outputs.version }}"
-          git push origin main "v${{ steps.version.outputs.version }}"
+          git commit -m "chore(release): ${{ steps.version.outputs.version }}"
+          git tag "${{ steps.version.outputs.version }}"
+          git push origin main "${{ steps.version.outputs.version }}"
 
       - name: Create GitHub Release
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
-          gh release create "v${{ steps.version.outputs.version }}" \
+          gh release create "${{ steps.version.outputs.version }}" \
             dist/plugin_package.zip \
+            dist/plugin_package.zip.sig \
             --title "v${{ steps.version.outputs.version }}" \
             --generate-notes
