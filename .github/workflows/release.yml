@@ -1,58 +1,67 @@
-name: 🚀 Release
+name: Release
 
 on:
-  workflow_dispatch:
+  push:
+    branches:
+      - main
+    paths-ignore:
+      - "README.md"
+      - "assets/**"
+      - ".github/**"
+
+permissions:
+  contents: write
 
 jobs:
   release:
-    name: Release
+    # Prevent infinite loops from the release commit itself
+    if: "!startsWith(github.event.head_commit.message, 'chore(release):')"
     runs-on: ubuntu-latest
-    permissions:
-      contents: write
 
     steps:
-      - name: Verify main branch
-        run: |
-          if [[ "${{ github.ref_name }}" != "main" ]]; then
-            echo "Release can only be done on the main branch."
-            exit 1
-          fi
-
-      - name: Checkout project
+      - name: Checkout
         uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
 
-      - name: Setup mise
+      - name: Setup mise (node & pnpm)
         uses: jdx/mise-action@v2
 
       - name: Install dependencies
         run: pnpm install
 
-      - name: Build package
-        run: pnpm build
-
-      - name: Sign package
-        working-directory: dist
+      - name: Determine bump type & bump version
+        id: version
         run: |
-          if [[ -z "${{ secrets.PRIVATE_KEY }}" ]]; then
-            echo "Set an ed25519 key as PRIVATE_KEY in GitHub Action secret to sign."
+          MSG="${{ github.event.head_commit.message }}"
+          if [[ "$MSG" == *"BREAKING"* ]]; then
+            BUMP="major"
+          elif [[ "$MSG" == feat* ]]; then
+            BUMP="minor"
           else
-            echo "${{ secrets.PRIVATE_KEY }}" > private_key.pem
-            openssl pkeyutl -sign -inkey private_key.pem -out plugin_package.zip.sig -rawin -in plugin_package.zip
-            rm private_key.pem
+            BUMP="patch"
           fi
 
-      - name: Check version
-        id: meta
-        working-directory: dist
-        run: |
-          VERSION=$(unzip -p plugin_package.zip manifest.json | jq -r .version)
-          echo "version=${VERSION}" >> $GITHUB_OUTPUT
+          NEW_VERSION=$(npm version "$BUMP" --no-git-tag-version | tr -d 'v')
+          echo "version=$NEW_VERSION" >> "$GITHUB_OUTPUT"
 
-      - name: Create release
-        uses: caido/action-release@v1
-        with:
-          tag: ${{ steps.meta.outputs.version }}
-          commit: ${{ github.sha }}
-          body: 'Release ${{ steps.meta.outputs.version }}'
-          artifacts: 'dist/plugin_package.zip,dist/plugin_package.zip.sig'
-          immutableCreate: true
+      - name: Build plugin package
+        run: pnpm build
+
+      - name: Commit version bump & tag
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "github-actions[bot]@users.noreply.github.com"
+          git add package.json
+          git commit -m "chore(release): v${{ steps.version.outputs.version }}"
+          git tag "v${{ steps.version.outputs.version }}"
+          git push origin main --follow-tags
+
+      - name: Create GitHub Release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          gh release create "v${{ steps.version.outputs.version }}" \
+            dist/plugin_package.zip \
+            --title "v${{ steps.version.outputs.version }}" \
+            --generate-notes

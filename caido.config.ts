@@ -6,13 +6,18 @@ import tailwindPrimeui from "tailwindcss-primeui";
 import tailwindCaido from "@caido/tailwindcss";
 import path from "path";
 import prefixwrap from "postcss-prefixwrap";
+import fs from "fs";
+
+const pkg = JSON.parse(
+  fs.readFileSync(path.resolve(__dirname, "package.json"), "utf-8")
+) as { version: string };
 
 const id = "quick-highlight";
 export default defineConfig({
   id,
   name: "Quick Highlight",
   description: "Customizable keyboard shortcuts to toggle request highlight colors.",
-  version: "1.0.0",
+  version: pkg.version,
   author: {
     name: "sam",
     email: "sam@blueteamjobs.com",

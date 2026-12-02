@@ -37,7 +37,7 @@ A lightweight, frontend-only [Caido](https://caido.io/) plugin that lets you hig
 Requires Node.js and `pnpm`.
 
 ```bash
-git clone [https://github.com/commandoption1/quick-highlight.git](https://github.com/commandoption1/quick-highlight.git)
+git clone https://github.com/commandoption1/quick-highlight.git
 cd quick-highlight
 pnpm install
 pnpm build
